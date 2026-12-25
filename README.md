@@ -49,9 +49,11 @@ vibe gitops providers ls
 printf '%s\n' "$GITHUB_TOKEN" | vibe gitops auth set github --token-stdin
 # or: vibe gitops auth set github --token-env GITHUB_TOKEN
 # or: vibe gitops auth set github   (hidden interactive prompt)
-vibe gitops repos ls github --org algoshred
-vibe gitops analytics github algoshred/vibe-plugin-tunnel
+vibe gitops repos github --org burdenoff
+vibe gitops analytics github burdenoff/vibe-plugin-tunnel
 ```
+
+Every command talks to the agent this CLI targets (the default profile's agent, else `http://localhost:3005`) with the key the agent CLI hands to plugin commands. To reach another local agent, pass `--agent-url http://localhost:<port>` (`vibe list` shows the ports) or set `AGENT_BASE_URL`. `AGENT_API_KEY` overrides the key, and is never sent to an agent on another machine unless `VIBECONTROLS_SEND_API_KEY_TO_REMOTE=1` is set. When the agent refuses the key, has not loaded this plugin or does not answer, the error says what to do next.
 
 ## License
 

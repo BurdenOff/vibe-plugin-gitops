@@ -1,43 +1,21 @@
 /**
- * CLI surface for `vibe gitops`. Calls the local agent REST API so the
- * flow works whether the agent is in-process or on localhost.
+ * CLI surface for `vibe gitops`. Calls the agent's REST API through the
+ * plugin SDK's agent client: `--agent-url`, the agent URL from the
+ * environment or the host CLI, the key the agent CLI hands to plugin
+ * commands, and errors that say what to do next (BOFF-33909).
  */
-import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-
+import {
+  agentRequest,
+  resolveAgentTarget,
+  type TargetFlags,
+} from "@vibecontrols/plugin-sdk/agent-client";
 import type { HostServices } from "@vibecontrols/plugin-sdk/contract";
 
-const DEFAULT_AGENT_URL = "http://localhost:3005";
+const PLUGIN_PACKAGE = "@vibecontrols/vibe-plugin-gitops";
 
-function agentBaseUrl(): string {
-  return process.env.AGENT_BASE_URL ?? DEFAULT_AGENT_URL;
-}
-
-function authHeaders(): Record<string, string> {
-  const fromEnv = process.env.AGENT_API_KEY ?? process.env.X_AGENT_API_KEY;
-  if (fromEnv) return { "x-agent-api-key": fromEnv };
-  try {
-    const dir =
-      process.env.VIBECONTROLS_HOME ??
-      join(process.cwd(), ".boff", "vibecontrols");
-    const configPath = join(
-      resolve(dir),
-      "agents",
-      process.env.VIBECONTROLS_PROFILE ?? "default",
-      "config.json",
-    );
-    if (existsSync(configPath)) {
-      const cfg = JSON.parse(readFileSync(configPath, "utf-8")) as {
-        "static-api-key"?: string;
-      };
-      if (cfg["static-api-key"])
-        return { "x-agent-api-key": cfg["static-api-key"] };
-    }
-  } catch {
-    // best-effort; caller will see 401
-  }
-  return {};
-}
+const AGENT_URL_FLAG = "--agent-url <url>";
+const AGENT_URL_HELP =
+  "Agent to talk to (default: the agent this CLI targets, else http://localhost:3005)";
 
 export function redactSecretInMessage(
   message: string,
@@ -186,37 +164,32 @@ export async function resolveAuthToken(
   return entered;
 }
 
-async function apiGet<T = unknown>(path: string): Promise<T> {
-  const res = await fetch(`${agentBaseUrl()}/api/gitops${path}`, {
-    headers: authHeaders(),
-  });
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(`GET ${path} failed (${res.status}): ${text}`);
-  }
-  return (await res.json()) as T;
-}
-
-async function apiPost<T = unknown>(
+/**
+ * One call to the agent's GitOps API for a command. `secretToRedact` is
+ * removed from any error message (the token of `auth set`).
+ */
+export async function gitopsRequest<T = unknown>(
+  host: HostServices | undefined,
+  flags: TargetFlags,
+  method: "GET" | "POST" | "DELETE",
   path: string,
   body?: unknown,
   secretToRedact?: string,
+  fetchImpl?: typeof fetch,
 ): Promise<T> {
-  const res = await fetch(`${agentBaseUrl()}/api/gitops${path}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...authHeaders() },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(
-      redactSecretInMessage(
-        `POST ${path} failed (${res.status}): ${text}`,
-        secretToRedact,
-      ),
-    );
+  try {
+    const target = await resolveAgentTarget(flags, host);
+    return await agentRequest<T>(target, method, `/gitops${path}`, body, {
+      pluginPackage: PLUGIN_PACKAGE,
+      fetchImpl,
+    });
+  } catch (err) {
+    if (!secretToRedact) throw err;
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(redactSecretInMessage(msg, secretToRedact), {
+      cause: err,
+    });
   }
-  return (await res.json()) as T;
 }
 
 interface CommanderLike {
@@ -228,8 +201,11 @@ interface CommanderLike {
 
 export function registerGitopsCommands(
   program: CommanderLike,
-  _hostServices: HostServices,
+  hostServices?: HostServices,
 ): void {
+  const get = <T = unknown>(flags: TargetFlags, path: string) =>
+    gitopsRequest<T>(hostServices, flags, "GET", path);
+
   const cmd = program
     .command("gitops")
     .description(
@@ -244,8 +220,9 @@ export function registerGitopsCommands(
   providersCmd
     .command("ls")
     .description("List registered providers and their auth state")
-    .action(async () => {
-      const data = await apiGet<{
+    .option(AGENT_URL_FLAG, AGENT_URL_HELP)
+    .action(async (opts: TargetFlags) => {
+      const data = await get<{
         providers: Array<{
           name: string;
           isDefault: boolean;
@@ -253,7 +230,7 @@ export function registerGitopsCommands(
           authenticated: boolean;
           health: { ok: boolean; message?: string };
         }>;
-      }>("/providers");
+      }>(opts, "/providers");
       for (const p of data.providers) {
         const star = p.isDefault ? "* " : "  ";
         const auth = p.authenticated ? "authed" : "no-auth";
@@ -265,8 +242,15 @@ export function registerGitopsCommands(
   providersCmd
     .command("set-default <name>")
     .description("Set the active provider")
-    .action(async (name: string) => {
-      const res = await apiPost("/providers/active", { provider: name });
+    .option(AGENT_URL_FLAG, AGENT_URL_HELP)
+    .action(async (name: string, opts: TargetFlags) => {
+      const res = await gitopsRequest(
+        hostServices,
+        opts,
+        "POST",
+        "/providers/active",
+        { provider: name },
+      );
       console.log(JSON.stringify(res, null, 2));
     });
 
@@ -285,11 +269,12 @@ export function registerGitopsCommands(
       "--token-env <var>",
       "Read the personal access token from the named environment variable",
     )
+    .option(AGENT_URL_FLAG, AGENT_URL_HELP)
     .action(
       async (
         provider: string,
         positionalToken: string | undefined,
-        opts: { tokenStdin?: boolean; tokenEnv?: string },
+        opts: { tokenStdin?: boolean; tokenEnv?: string } & TargetFlags,
       ) => {
         const token = await resolveAuthToken({
           provider,
@@ -297,14 +282,14 @@ export function registerGitopsCommands(
           tokenStdin: opts?.tokenStdin,
           tokenEnv: opts?.tokenEnv,
         });
-        const res = await apiPost(
-          `/${provider}/auth`,
+        const res = await gitopsRequest(
+          hostServices,
+          opts,
+          "POST",
+          `/${encodeURIComponent(provider)}/auth`,
           { kind: "pat", token },
           token,
-        ).catch((err: unknown) => {
-          const msg = err instanceof Error ? err.message : String(err);
-          throw new Error(redactSecretInMessage(msg, token));
-        });
+        );
         console.log(JSON.stringify(res, null, 2));
       },
     );
@@ -312,20 +297,27 @@ export function registerGitopsCommands(
   authCmd
     .command("validate <provider>")
     .description("Validate stored credentials")
-    .action(async (provider: string) => {
-      const res = await apiGet(`/${provider}/auth/validate`);
+    .option(AGENT_URL_FLAG, AGENT_URL_HELP)
+    .action(async (provider: string, opts: TargetFlags) => {
+      const res = await get(
+        opts,
+        `/${encodeURIComponent(provider)}/auth/validate`,
+      );
       console.log(JSON.stringify(res, null, 2));
     });
 
   authCmd
     .command("revoke <provider>")
     .description("Delete stored credentials")
-    .action(async (provider: string) => {
-      const res = await fetch(`${agentBaseUrl()}/api/gitops/${provider}/auth`, {
-        method: "DELETE",
-        headers: authHeaders(),
-      });
-      console.log(`status=${res.status}`);
+    .option(AGENT_URL_FLAG, AGENT_URL_HELP)
+    .action(async (provider: string, opts: TargetFlags) => {
+      const res = await gitopsRequest(
+        hostServices,
+        opts,
+        "DELETE",
+        `/${encodeURIComponent(provider)}/auth`,
+      );
+      console.log(JSON.stringify(res, null, 2));
     });
 
   // repos
@@ -334,15 +326,19 @@ export function registerGitopsCommands(
     .description("List repos for the named provider")
     .option("--org <name>", "Org / group / workspace name")
     .option("--limit <n>", "Maximum repos to fetch (default 30)")
+    .option(AGENT_URL_FLAG, AGENT_URL_HELP)
     .action(
-      async (provider: string, opts: { org?: string; limit?: string }) => {
+      async (
+        provider: string,
+        opts: { org?: string; limit?: string } & TargetFlags,
+      ) => {
         const qs = new URLSearchParams();
         if (opts.org) qs.set("org", opts.org);
         if (opts.limit) qs.set("limit", String(opts.limit));
         const suffix = qs.toString() ? `?${qs.toString()}` : "";
-        const data = await apiGet<{
+        const data = await get<{
           items: Array<{ fqn: string; visibility: string; updatedAt: string }>;
-        }>(`/${provider}/repos${suffix}`);
+        }>(opts, `/${encodeURIComponent(provider)}/repos${suffix}`);
         for (const r of data.items) {
           console.log(`${r.fqn}\t${r.visibility}\t${r.updatedAt}`);
         }
@@ -354,47 +350,70 @@ export function registerGitopsCommands(
     .command("runs <provider> <fqn>")
     .description("List recent CI runs for a repo")
     .option("--limit <n>", "Maximum runs to fetch (default 20)")
-    .action(async (provider: string, fqn: string, opts: { limit?: string }) => {
-      const b64 = Buffer.from(fqn, "utf-8").toString("base64url");
-      const suffix = opts.limit ? `?limit=${opts.limit}` : "";
-      const data = await apiGet<{
-        runs: Array<{
-          id: string;
-          name: string;
-          status: string;
-          conclusion?: string;
-          branch?: string;
-        }>;
-      }>(`/${provider}/repos/${b64}/runs${suffix}`);
-      for (const r of data.runs) {
-        console.log(
-          `${r.id}\t${r.status}/${r.conclusion ?? "-"}\t${r.branch ?? "-"}\t${r.name}`,
-        );
-      }
-    });
+    .option(AGENT_URL_FLAG, AGENT_URL_HELP)
+    .action(
+      async (
+        provider: string,
+        fqn: string,
+        opts: { limit?: string } & TargetFlags,
+      ) => {
+        const b64 = Buffer.from(fqn, "utf-8").toString("base64url");
+        const qs = new URLSearchParams();
+        if (opts.limit) qs.set("limit", String(opts.limit));
+        const suffix = qs.toString() ? `?${qs.toString()}` : "";
+        const data = await get<{
+          runs: Array<{
+            id: string;
+            name: string;
+            status: string;
+            conclusion?: string;
+            branch?: string;
+          }>;
+        }>(opts, `/${encodeURIComponent(provider)}/repos/${b64}/runs${suffix}`);
+        for (const r of data.runs) {
+          console.log(
+            `${r.id}\t${r.status}/${r.conclusion ?? "-"}\t${r.branch ?? "-"}\t${r.name}`,
+          );
+        }
+      },
+    );
 
   // analytics
   cmd
     .command("analytics <provider> <fqn>")
     .description("Show PR + CI pipeline analytics for a repo")
     .option("--days <n>", "Window in days (default 30)")
-    .action(async (provider: string, fqn: string, opts: { days?: string }) => {
-      const b64 = Buffer.from(fqn, "utf-8").toString("base64url");
-      const suffix = opts.days ? `?days=${opts.days}` : "";
-      const [pr, ci] = await Promise.all([
-        apiGet(`/${provider}/repos/${b64}/pulls/analytics${suffix}`),
-        apiGet(`/${provider}/repos/${b64}/pipelines/analytics${suffix}`),
-      ]);
-      console.log(JSON.stringify({ pulls: pr, pipelines: ci }, null, 2));
-    });
+    .option(AGENT_URL_FLAG, AGENT_URL_HELP)
+    .action(
+      async (
+        provider: string,
+        fqn: string,
+        opts: { days?: string } & TargetFlags,
+      ) => {
+        const b64 = Buffer.from(fqn, "utf-8").toString("base64url");
+        const qs = new URLSearchParams();
+        if (opts.days) qs.set("days", String(opts.days));
+        const suffix = qs.toString() ? `?${qs.toString()}` : "";
+        const base = `/${encodeURIComponent(provider)}/repos/${b64}`;
+        const [pr, ci] = await Promise.all([
+          get(opts, `${base}/pulls/analytics${suffix}`),
+          get(opts, `${base}/pipelines/analytics${suffix}`),
+        ]);
+        console.log(JSON.stringify({ pulls: pr, pipelines: ci }, null, 2));
+      },
+    );
 
   // security
   cmd
     .command("security <provider> <fqn>")
     .description("List security alerts for a repo")
-    .action(async (provider: string, fqn: string) => {
+    .option(AGENT_URL_FLAG, AGENT_URL_HELP)
+    .action(async (provider: string, fqn: string, opts: TargetFlags) => {
       const b64 = Buffer.from(fqn, "utf-8").toString("base64url");
-      const data = await apiGet(`/${provider}/repos/${b64}/security/alerts`);
+      const data = await get(
+        opts,
+        `/${encodeURIComponent(provider)}/repos/${b64}/security/alerts`,
+      );
       console.log(JSON.stringify(data, null, 2));
     });
 }
