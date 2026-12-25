@@ -148,7 +148,12 @@ export async function readLocalRepoState(
   let behind: number | null = null;
   if (countRes.code === 0) {
     const [a, b] = countRes.stdout.trim().split(/\s+/).map(Number);
-    if (Number.isFinite(a) && Number.isFinite(b)) {
+    if (
+      typeof a === "number" &&
+      typeof b === "number" &&
+      Number.isFinite(a) &&
+      Number.isFinite(b)
+    ) {
       ahead = a;
       behind = b;
     }
