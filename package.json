@@ -4,7 +4,7 @@
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
-  "description": "VibeControls GitOps orchestrator \u2014 routes repo/PR/CI/security queries across registered providers (GitHub, GitLab, Bitbucket, Azure DevOps)",
+  "description": "VibeControls GitOps orchestrator — routes repo/PR/CI/security queries across registered providers (GitHub, GitLab, Bitbucket, Azure DevOps)",
   "engines": {
     "bun": ">=1.4.4"
   },

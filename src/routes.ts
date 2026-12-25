@@ -8,6 +8,7 @@
 import { Elysia, t } from "elysia";
 
 import { GitOpsError, httpStatusForCode } from "./errors.js";
+import { assertReadableFolder, readLocalRepoState } from "./local-repo.js";
 import type { GitopsManager } from "./manager.js";
 
 function decodeFqn(raw: string): string {
@@ -37,6 +38,25 @@ function err(set: { status?: number | string }, e: unknown): unknown {
 export function createGitopsManagerRoutes(manager: GitopsManager) {
   return (
     new Elysia()
+      // ── local repository (BOFF-25833) ──────────────────────────────
+      // Git state of a folder on this machine, for a vibe's Git tab. Static
+      // segment, so it never collides with the `/:provider/...` routes.
+      .get(
+        "/local-repo/state",
+        async ({ query, set }) => {
+          try {
+            const path = await assertReadableFolder(query.path);
+            return await readLocalRepoState(path);
+          } catch (e) {
+            return err(set, e);
+          }
+        },
+        {
+          query: t.Object({
+            path: t.String({ minLength: 1, maxLength: 4096 }),
+          }),
+        },
+      )
       // ── meta-level ────────────────────────────────────────────────
       .get("/providers", async ({ set }) => {
         try {
