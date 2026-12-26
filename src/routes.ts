@@ -9,6 +9,7 @@ import { Elysia, t } from "elysia";
 
 import { GitOpsError, httpStatusForCode } from "./errors.js";
 import { assertReadableFolder, readLocalRepoState } from "./local-repo.js";
+import { parseHeadBranch } from "./branch.js";
 import type { GitopsManager } from "./manager.js";
 
 function decodeFqn(raw: string): string {
@@ -246,6 +247,7 @@ export function createGitopsManagerRoutes(manager: GitopsManager) {
             {
               state,
               limit: query["limit"] ? Number(query["limit"]) : undefined,
+              headBranch: parseHeadBranch(query["head"]),
             },
           );
         } catch (e) {
