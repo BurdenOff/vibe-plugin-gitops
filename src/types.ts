@@ -50,6 +50,33 @@ export interface PullRequest {
   durationOpenSeconds?: number;
   url: string;
   labels: string[];
+  /**
+   * Branch the change comes from (GitHub `head.ref`, GitLab
+   * `source_branch`, Bitbucket `source.branch.name`, Azure DevOps
+   * `sourceRefName` without `refs/heads/`). Optional so older providers
+   * still satisfy the contract; consumers that join AI sessions to pull
+   * requests treat a missing value as "cannot be matched".
+   */
+  headBranch?: string;
+  /** Commit at the tip of the head branch, when the provider returns it. */
+  headSha?: string;
+  /** Branch the change targets. */
+  baseBranch?: string;
+  /** When the pull request was closed or merged. */
+  closedAt?: string;
+}
+
+/** Options accepted by {@link GitOpsProvider.listPullRequests}. */
+export interface ListPullRequestsOptions {
+  state?: "open" | "closed" | "all";
+  limit?: number;
+  /**
+   * Only pull requests opened from this branch of the same repository.
+   * Providers filter server-side where the API supports it and always
+   * filter the mapped result as well, so a provider that ignores the
+   * parameter upstream still returns only matching pull requests.
+   */
+  headBranch?: string;
 }
 
 export interface Pipeline {
@@ -226,7 +253,7 @@ export interface GitOpsProvider {
   // ── PR/MR ──
   listPullRequests(
     fqn: RepoFqn,
-    opts?: { state?: "open" | "closed" | "all"; limit?: number },
+    opts?: ListPullRequestsOptions,
   ): Promise<PullRequest[]>;
   getPullRequest(fqn: RepoFqn, id: number): Promise<PullRequest>;
   pullRequestAnalytics(fqn: RepoFqn): Promise<PullRequestAnalytics>;

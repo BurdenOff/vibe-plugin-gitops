@@ -25,6 +25,7 @@ import {
   type GitOpsServiceRegistry,
   type HealthSnapshot,
   type IssueSummary,
+  type ListPullRequestsOptions,
   type NormalisedRepo,
   type OrgRollup,
   type Pipeline,
@@ -350,9 +351,16 @@ export class GitopsManager {
   async listPullRequests(
     provider: string,
     fqn: RepoFqn,
-    opts?: { state?: "open" | "closed" | "all"; limit?: number },
+    opts?: ListPullRequestsOptions,
   ): Promise<PullRequest[]> {
-    return this.resolveProvider(provider).listPullRequests(fqn, opts);
+    const prs = await this.resolveProvider(provider).listPullRequests(
+      fqn,
+      opts,
+    );
+    // Providers released before the head-branch filter existed ignore
+    // the option; filter here too so callers can rely on it.
+    const head = opts?.headBranch;
+    return head ? prs.filter((p) => p.headBranch === head) : prs;
   }
 
   async getPullRequest(

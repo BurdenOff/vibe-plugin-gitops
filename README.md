@@ -42,6 +42,8 @@ All routes mounted at `/api/gitops/*` on the agent. Auth: `x-agent-api-key` head
 | GET        | `/api/gitops/:provider/repos/:fqn/security/alerts`                               | Security alerts                        |
 | GET        | `/api/gitops/:provider/orgs/:org/rollup`                                         | Org-wide stats                         |
 
+The pull request list accepts `state` (`open`, `closed`, `all`), `limit` and `head`. `head` returns only pull requests opened from that branch of the same repository (for example `?state=all&head=feature/my-change`); VibeControls uses it to link an AI session's branch to its pull request. Every pull request carries `headBranch`, `headSha`, `baseBranch` and `closedAt` when the provider returns them.
+
 ## CLI
 
 ```bash
